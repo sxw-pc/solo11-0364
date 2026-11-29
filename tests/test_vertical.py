@@ -83,7 +83,7 @@ class VerticalBackup(LedgerCase):
         self.permit("inspection")
         self.permit("service")
         request = {"job": "job", "backup": "backup", "target": "disaster", "owner": "restore-owner",
-                   "mapping": MAPPING, "at": 30}
+                   "mapping": MAPPING, "at": 30, "switch": False, "previous": None}
         write = {"target": "disaster", "owner": "restore-owner", "operation": "a1", "expected_epoch": 0,
                  "changes": {"dst-ledger": {"revenue": 31}}}
         for route, hook, details, ingress, allowed, final in (

@@ -71,9 +71,14 @@ CREATE TABLE IF NOT EXISTS restore_jobs (
     job TEXT PRIMARY KEY, permit TEXT NOT NULL REFERENCES restore_permits(permit),
     backup TEXT NOT NULL REFERENCES manifests(backup), target TEXT NOT NULL REFERENCES restore_targets(target),
     manifest_digest TEXT NOT NULL, last_tick INTEGER NOT NULL,
-    state TEXT NOT NULL CHECK(state IN ('copying','checking','ready','released','cancelled'))
+    state TEXT NOT NULL CHECK(state IN ('copying','checking','ready','released','cancelled')),
+    mode TEXT NOT NULL DEFAULT 'fresh' CHECK(mode IN ('fresh','switch')),
+    previous_job TEXT REFERENCES restore_jobs(job), accepted_epoch INTEGER
 );
-CREATE UNIQUE INDEX IF NOT EXISTS claimed_target ON restore_jobs(target) WHERE state <> 'cancelled';
+CREATE UNIQUE INDEX IF NOT EXISTS claimed_target ON restore_jobs(target)
+    WHERE state NOT IN ('cancelled','released');
+CREATE UNIQUE INDEX IF NOT EXISTS pending_switch ON restore_jobs(target)
+    WHERE mode='switch' AND state NOT IN ('cancelled','released');
 CREATE TABLE IF NOT EXISTS restore_mappings (
     job TEXT NOT NULL REFERENCES restore_jobs(job), source_volume TEXT NOT NULL, target_volume TEXT NOT NULL,
     PRIMARY KEY(job,source_volume), UNIQUE(job,target_volume)
@@ -97,5 +102,14 @@ CREATE TABLE IF NOT EXISTS restored_volumes (
 );
 CREATE TABLE IF NOT EXISTS restored_writes (
     target TEXT NOT NULL REFERENCES restore_publications(target), epoch INTEGER NOT NULL, operation TEXT NOT NULL,
-    PRIMARY KEY(target,epoch), UNIQUE(target,operation)
+    changes TEXT NOT NULL, before TEXT NOT NULL, PRIMARY KEY(target,epoch), UNIQUE(target,operation)
+);CREATE TABLE IF NOT EXISTS restore_switches (
+    job TEXT PRIMARY KEY REFERENCES restore_jobs(job), target TEXT NOT NULL REFERENCES restore_targets(target),
+    previous_job TEXT NOT NULL REFERENCES restore_jobs(job), accepted_epoch INTEGER NOT NULL,
+    previous_epoch INTEGER NOT NULL, archive_epoch INTEGER NOT NULL, epoch INTEGER NOT NULL, at INTEGER NOT NULL,
+    ingress TEXT NOT NULL CHECK(ingress IN ('read-only','read-write'))
+);
+CREATE TABLE IF NOT EXISTS carried_changes (
+    job TEXT NOT NULL REFERENCES restore_switches(job), operation TEXT NOT NULL, epoch INTEGER NOT NULL,
+    volume TEXT NOT NULL, key TEXT NOT NULL, value INTEGER NOT NULL, PRIMARY KEY(job,operation,volume,key)
 );

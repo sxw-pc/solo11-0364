@@ -18,6 +18,12 @@ def permit_row(connection, permit):
     return one(connection, "SELECT * FROM restore_permits WHERE permit=?", (permit,), "unknown_restore_permit")
 
 
+def serving_epoch(connection, target, channel):
+    """The checkpoint the serving job currently exposes, including its accepted writes."""
+    latest = connection.execute("SELECT max(epoch) FROM restored_writes WHERE target=?", (target,)).fetchone()[0]
+    return channel["epoch"] if latest is None else max(channel["epoch"], latest)
+
+
 def register_target(connection, args):
     fields(args, "target", "owner", "copy_agent", "hook_agent", "volumes")
     target, owner, copy_agent, hook_agent = (name(args[k]) for k in ("target", "owner", "copy_agent", "hook_agent"))
@@ -66,6 +72,14 @@ def verify_route(connection, permit, backup, target):
     return auth
 
 
+def same_application(connection, first, second):
+    return connection.execute("""
+        SELECT 1 FROM manifests a JOIN capture_runs ra ON ra.run=a.run,
+                      manifests b JOIN capture_runs rb ON rb.run=b.run
+        WHERE a.backup=? AND b.backup=? AND ra.app=rb.app
+    """, (first, second)).fetchone() is not None
+
+
 def build_mapping(connection, backup, target, raw):
     sources = images.members(connection, backup)
     capacity = dict(connection.execute("SELECT volume, capacity FROM target_volumes WHERE target=?", (target,)))
@@ -82,22 +96,53 @@ def build_mapping(connection, backup, target, raw):
 
 
 def start(connection, args):
-    fields(args, "job", "permit", "backup", "target", "owner", "mapping", "at")
+    fields(args, "job", "permit", "backup", "target", "owner", "mapping", "at", "previous", "switch")
     job, permit, backup, target, owner = (name(args[k]) for k in ("job", "permit", "backup", "target", "owner"))
     at = integer(args["at"])
-    require(target_row(connection, target)["owner"] == owner, "wrong_target_owner")
-    verify_route(connection, permit, backup, target)
+    is_switch = args["switch"]
+    require(type(is_switch) is bool, "invalid_switch")
+    previous = None if args["previous"] is None else name(args["previous"])
+    if is_switch:
+        require(previous is not None, "switch_requires_previous_job")
+    else:
+        require(previous is None, "switch_requires_flag")
+    target_info = target_row(connection, target)
+    require(target_info["owner"] == owner, "wrong_target_owner")
+    route = verify_route(connection, permit, backup, target)
     manifest = images.manifest(connection, backup)
     require(connection.execute("SELECT 1 FROM restore_jobs WHERE job=?", (job,)).fetchone() is None,
             "restore_job_exists")
-    require(connection.execute("SELECT 1 FROM restore_jobs WHERE target=? AND state <> 'cancelled'",
-                               (target,)).fetchone() is None, "restore_target_claimed", target=target)
     mapping = build_mapping(connection, backup, target, args["mapping"])
-    connection.execute("INSERT INTO restore_jobs VALUES (?,?,?,?,?,?,'copying')",
-                       (job, permit, backup, target, manifest["digest"], at))
+    published = connection.execute("SELECT * FROM restore_publications WHERE target=?", (target,)).fetchone()
+    if is_switch:
+        prior = one(connection, "SELECT * FROM restore_jobs WHERE job=?", (previous,), "unknown_previous_job",
+                    job=previous)
+        require(prior["target"] == target, "previous_job_not_on_target", target=target)
+        require(prior["state"] == "released", "previous_job_not_current", state=prior["state"])
+        require(published is not None and published["job"] == previous, "previous_job_not_current")
+        require(route["contract"] == "service", "switch_requires_service_route")
+        require(same_application(connection, prior["backup"], backup), "switch_application_mismatch")
+        prior_mapping = {row["source_volume"]: row["target_volume"] for row in connection.execute(
+            "SELECT source_volume, target_volume FROM restore_mappings WHERE job=?", (previous,))}
+        require(prior_mapping == mapping, "switch_mapping_mismatch")
+        require(connection.execute("SELECT 1 FROM restore_jobs WHERE target=? AND mode='switch' "
+                                   "AND state NOT IN ('cancelled','released')", (target,)).fetchone() is None,
+                "restore_switch_pending", target=target)
+    else:
+        require(published is None, "restore_target_published")
+        require(connection.execute("SELECT 1 FROM restore_jobs WHERE target=? AND state NOT IN ('cancelled','released')",
+                                   (target,)).fetchone() is None, "restore_target_claimed", target=target)
+    accepted_epoch = serving_epoch(connection, target, published) if published is not None else None
+    connection.execute("""INSERT INTO restore_jobs
+        (job,permit,backup,target,manifest_digest,last_tick,state,mode,previous_job,accepted_epoch)
+        VALUES (?,?,?,?,?,?,?,?,?,?)""",
+        (job, permit, backup, target, manifest["digest"], at, "copying", "switch" if is_switch else "fresh",
+         previous, accepted_epoch))
     connection.executemany("INSERT INTO restore_mappings VALUES (?,?,?)",
                            ((job, source, destination) for source, destination in mapping.items()))
-    return {"job": job, "manifest": manifest["digest"], "state": "copying", "mapping": mapping}
+    return {"job": job, "manifest": manifest["digest"], "state": "copying", "mapping": mapping,
+            "mode": "switch" if is_switch else "fresh",
+            "previous_job": previous, "accepted_epoch": accepted_epoch}
 
 
 def tick(row, at):

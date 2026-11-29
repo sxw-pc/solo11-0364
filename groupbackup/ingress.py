@@ -29,17 +29,20 @@ def write(connection, args):
     restored = {volume: decode(data) for volume, data in connection.execute(
         "SELECT volume,image FROM restored_volumes WHERE target=? ORDER BY volume", (target,))}
     current = connection.execute("SELECT max(epoch) FROM restored_writes WHERE target=?", (target,)).fetchone()[0]
-    epoch = channel["epoch"] if current is None else current
+    epoch = channel["epoch"] if current is None else max(channel["epoch"], current)
     require(epoch == expected, "restored_epoch_conflict", current_epoch=epoch)
     require(connection.execute("SELECT 1 FROM restored_writes WHERE target=? AND operation=?",
                                (target, operation)).fetchone() is None, "restored_operation_reused")
     changes = args["changes"]
     require(isinstance(changes, dict) and changes and set(changes) <= restored.keys(), "unknown_write_volume")
     parsed = {volume: application.parse_values(patch) for volume, patch in changes.items()}
+    before = {volume: {key: restored[volume]["data"][key] for key in patch if key in restored[volume]["data"]}
+              for volume, patch in parsed.items()}
     for volume, image in restored.items():
         updated = {**image["data"], **parsed.get(volume, {})}
         require(len(updated) <= application.MAX_KEYS, "volume_key_limit", volume=volume)
         connection.execute("UPDATE restored_volumes SET image=? WHERE target=? AND volume=?",
                            (encode({"epoch": epoch + 1, "data": updated}), target, volume))
-    connection.execute("INSERT INTO restored_writes VALUES (?,?,?)", (target, epoch + 1, operation))
+    connection.execute("INSERT INTO restored_writes VALUES (?,?,?,?,?)",
+                       (target, epoch + 1, operation, encode(parsed), encode(before)))
     return {"target": target, "epoch": epoch + 1, "operation": operation, "changed_volumes": sorted(parsed)}

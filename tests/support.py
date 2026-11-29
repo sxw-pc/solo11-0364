@@ -57,9 +57,10 @@ class LedgerCase(unittest.TestCase):
         return self.act("authorize-restore", permit=contract, backup=backup, target=target, contract=contract,
                         issuer=authority)
 
-    def restore(self, job="job", permit="service", backup="backup", mapping=MAPPING, target="disaster", at=21, code=None):
+    def restore(self, job="job", permit="service", backup="backup", mapping=MAPPING, target="disaster", at=21,
+                switch=False, previous=None, code=None):
         return self.act("start-restore", code, job=job, permit=permit, backup=backup, target=target,
-                        owner="restore-owner", mapping=mapping, at=at)
+                        owner="restore-owner", mapping=mapping, at=at, switch=switch, previous=previous)
 
     def copy(self, volume, at=22, job="job", content=None, code=None):
         return self.act("copy-member", code, **copy_args(job, volume, at, content or INITIAL[volume], f"copy-{self.sequence}"))

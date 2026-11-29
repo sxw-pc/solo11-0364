@@ -73,7 +73,7 @@ def demo(connection):
     step("authorize", "authorize-restore", permit="service", backup="set-1", target="disaster",
          contract="service", issuer="recovery-owner")
     step("restore", "start-restore", job="repair", permit="service", backup="set-1", target="disaster",
-         owner="restore-owner", mapping=MAPPING, at=20)
+         owner="restore-owner", mapping=MAPPING, at=20, switch=False, previous=None)
     step("stale-copy", "copy-member", "restore_readback_mismatch", **copy_args("repair", "ledger", 21, INITIAL["ledger"]))
     for idx, (volume, image) in enumerate(COMMITTED.items()):
         step(f"copy-{volume}", "copy-member", **copy_args("repair", volume, 22 + idx, image))
